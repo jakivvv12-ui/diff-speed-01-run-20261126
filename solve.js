@@ -116,7 +116,73 @@ export function run(input) {
       pushSeg(1, an);
       pushSeg(2, bn);
     } else {
-      const maxEdit = an + bn;
+      // An upper bound on the edit distance from a common subsequence: lines unique to both
+      // texts, their longest increasing run as anchors, and exact segment matches between
+      // anchors. Diagonals that cannot reach the end within the bound are pruned below; no
+      // shortest path is ever pruned, so the script is unchanged.
+      const cntA = new Int32Array(nextId);
+      const cntB = new Int32Array(nextId);
+      const posB = new Int32Array(nextId);
+      for (let i = 0; i < an; i++) cntA[aIds[i]]++;
+      for (let j = 0; j < bn; j++) {
+        cntB[bIds[j]]++;
+        posB[bIds[j]] = j;
+      }
+      const seqB = [];
+      const seqA = [];
+      for (let i = 0; i < an; i++) {
+        const v = aIds[i];
+        if (cntA[v] === 1 && cntB[v] === 1) {
+          seqB.push(posB[v]);
+          seqA.push(i);
+        }
+      }
+      const tails = [];
+      const tailIdx = [];
+      const lisPrev = new Int32Array(seqB.length).fill(-1);
+      for (let i = 0; i < seqB.length; i++) {
+        const x = seqB[i];
+        let lo = 0;
+        let hi = tails.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (tails[mid] < x) lo = mid + 1;
+          else hi = mid;
+        }
+        if (lo > 0) lisPrev[i] = tailIdx[lo - 1];
+        tails[lo] = x;
+        tailIdx[lo] = i;
+      }
+      const anchors = [];
+      for (let cur = tailIdx.length > 0 ? tailIdx[tails.length - 1] : -1; cur !== -1; cur = lisPrev[cur]) anchors.push(cur);
+      anchors.reverse();
+      const segMatches = (a0, a1, b0, b1) => {
+        const la = a1 - a0;
+        const lb = b1 - b0;
+        if (la <= 0 || lb <= 0 || la * lb > 8192) return 0;
+        let prevRow = new Int32Array(lb + 1);
+        let curRow = new Int32Array(lb + 1);
+        for (let i = 0; i < la; i++) {
+          const av = aIds[a0 + i];
+          for (let j = 0; j < lb; j++) {
+            curRow[j + 1] = av === bIds[b0 + j] ? prevRow[j] + 1 : prevRow[j + 1] > curRow[j] ? prevRow[j + 1] : curRow[j];
+          }
+          const tmp = prevRow;
+          prevRow = curRow;
+          curRow = tmp;
+        }
+        return prevRow[lb];
+      };
+      let ubMatches = anchors.length;
+      let pa = -1;
+      let pb = -1;
+      for (const idx of anchors) {
+        ubMatches += segMatches(pa + 1, seqA[idx], pb + 1, seqB[idx]);
+        pa = seqA[idx];
+        pb = seqB[idx];
+      }
+      ubMatches += segMatches(pa + 1, an, pb + 1, bn);
+      const maxEdit = an + bn - 2 * ubMatches;
       const offset = maxEdit;
       const diffK = an - bn;
       const V = new Int32Array(2 * maxEdit + 1).fill(-1);
@@ -134,8 +200,14 @@ export function run(input) {
         const preArr = new Int32Array(d + 1);
         choices[d] = chArr;
         pres[d] = preArr;
-        for (let j = 0; j <= d; j++) {
-          const k = -d + 2 * j;
+        const slack = maxEdit - d;
+        let kMin = diffK - slack;
+        if (kMin < -d) kMin = -d;
+        let kMax = diffK + slack;
+        if (kMax > d) kMax = d;
+        if (((kMin + d) & 1) !== 0) kMin++;
+        for (let k = kMin; k <= kMax; k += 2) {
+          const j = (k + d) >> 1;
           const idx = k + offset;
           const vDelPrev = k > -d ? V[idx - 1] : -1;
           const vInsPrev = k < d ? V[idx + 1] : -1;
